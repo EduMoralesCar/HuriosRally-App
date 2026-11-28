@@ -862,4 +862,5 @@ Contacto Corporativo: ventas@huriosrally.com | (01) 534-8920
 Año de Publicación: 2026
 ```
 
+---
 Todos los derechos de propiedad intelectual, diseño estructural y código fuente corresponden a **HURIOS RALLY E.I.R.L.** y a los desarrolladores asignados al proyecto. Prohibida su reproducción total o parcial sin autorización expresa de la titular.
