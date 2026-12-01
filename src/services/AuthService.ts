@@ -222,7 +222,8 @@ export const AuthService = {
       };
     }
 
-    const fallbackCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const generatedCode = Math.floor(100000 + Math.random() * 900000).toString();
+    await StorageService.saveTempResetCode(usuario.email, generatedCode);
     const serverUrls = getServerUrls();
 
     for (const baseUrl of serverUrls) {
@@ -236,6 +237,7 @@ export const AuthService = {
           body: JSON.stringify({
             email: usuario.email,
             username: usuario.nombreCompleto || usuario.username,
+            code: generatedCode,
           }),
           signal: controller.signal,
         });
@@ -244,7 +246,7 @@ export const AuthService = {
 
         if (response.ok) {
           const data = await response.json();
-          const finalCode = data.code || fallbackCode;
+          const finalCode = data.code || generatedCode;
           await StorageService.saveTempResetCode(usuario.email, finalCode);
           return {
             success: true,
@@ -260,14 +262,12 @@ export const AuthService = {
       }
     }
 
-    await StorageService.saveTempResetCode(usuario.email, fallbackCode);
-
     return {
       success: true,
       message: `Código de verificación enviado a ${usuario.email}`,
       email: usuario.email,
       username: usuario.username,
-      fallbackCode,
+      fallbackCode: generatedCode,
       sentViaEmail: false,
     };
   },
@@ -280,6 +280,17 @@ export const AuthService = {
     const cleanEmail = email.trim().toLowerCase();
     const cleanCode = code.trim();
 
+    // 1. Verificar primero contra el código sincronizado en memoria o AsyncStorage
+    if (expectedFallback && expectedFallback.trim() === cleanCode) {
+      return { success: true, message: 'Código verificado con éxito.' };
+    }
+
+    const localSaved = await StorageService.getTempResetCode(cleanEmail);
+    if (localSaved && localSaved.trim() === cleanCode) {
+      return { success: true, message: 'Código verificado con éxito.' };
+    }
+
+    // 2. Verificar contra el servidor SMTP remoto (cubre el caso de código anterior aún vigente en el backend)
     const serverUrls = getServerUrls();
     for (const baseUrl of serverUrls) {
       try {
@@ -303,15 +314,6 @@ export const AuthService = {
       } catch {
         // Siguiente intento
       }
-    }
-
-    if (expectedFallback && expectedFallback === cleanCode) {
-      return { success: true, message: 'Código verificado con éxito.' };
-    }
-
-    const localSaved = await StorageService.getTempResetCode(cleanEmail);
-    if (localSaved && localSaved === cleanCode) {
-      return { success: true, message: 'Código verificado con éxito.' };
     }
 
     return { success: false, message: 'El código de 6 dígitos no es correcto o ha expirado.' };

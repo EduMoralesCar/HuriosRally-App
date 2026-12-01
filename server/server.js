@@ -73,7 +73,7 @@ app.post('/api/orders/sync', (req, res) => {
  * Body: { email, username }
  */
 app.post('/api/auth/send-reset-code', async (req, res) => {
-  const { email, username } = req.body;
+  const { email, username, code: clientCode } = req.body;
 
   if (!email) {
     return res.status(400).json({ success: false, message: 'El correo electrónico es requerido.' });
@@ -83,8 +83,8 @@ app.post('/api/auth/send-reset-code', async (req, res) => {
   const existing = verificationCodes.get(cleanEmail);
   const expireMinutes = parseInt(process.env.RESET_CODE_EXPIRE_MINUTES || '10', 10);
 
-  // Si ya se envió un código hace menos de 45 segundos para este correo, no volvemos a disparar el envío por SMTP
-  if (existing && existing.lastSentAt && (Date.now() - existing.lastSentAt < 45000)) {
+  // Evitar doble clic accidental en menos de 4 segundos
+  if (existing && existing.lastSentAt && (Date.now() - existing.lastSentAt < 4000)) {
     console.log(`[SMTP Debounce] Petición duplicada ignorada para ${cleanEmail}. Código activo: ${existing.code}`);
     return res.json({
       success: true,
@@ -94,8 +94,11 @@ app.post('/api/auth/send-reset-code', async (req, res) => {
     });
   }
 
-  // Generar o renovar código
-  let code = existing && existing.expiresAt > Date.now() ? existing.code : Math.floor(100000 + Math.random() * 900000).toString();
+  // Generar SIEMPRE un código nuevo de 6 dígitos (usando el enviado por la app si es válido para mantener 100% sincronía)
+  const validClientCode = typeof clientCode === 'string' && /^\d{6}$/.test(clientCode.trim())
+    ? clientCode.trim()
+    : null;
+  const code = validClientCode || Math.floor(100000 + Math.random() * 900000).toString();
   const expiresAt = Date.now() + expireMinutes * 60 * 1000;
 
   verificationCodes.set(cleanEmail, {

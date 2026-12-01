@@ -45,7 +45,8 @@
         }
       ],
       "expo-font",
-      "expo-sharing"
+      "expo-sharing",
+      "./plugins/withCleartextTraffic"
     ],
     "extra": {
       "eas": {
