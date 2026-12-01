@@ -1,3 +1,4 @@
+import { NativeModules } from 'react-native';
 import { StorageService } from './StorageService';
 import { SecurityService } from './SecurityService';
 import { Usuario } from '../types';
@@ -26,11 +27,30 @@ export const validateStrongPassword = (password: string): { valid: boolean; mess
   return { valid: true };
 };
 
-const SERVER_URLS = [
-  'http://192.168.1.109:3000',
-  'http://localhost:3000',
-  'http://10.0.2.2:3000',
-];
+function getServerUrls(): string[] {
+  const urls: string[] = [];
+  try {
+    const scriptURL: string | undefined = NativeModules?.SourceCode?.scriptURL;
+    if (scriptURL) {
+      const match = scriptURL.match(/^https?:\/\/([^:/]+)/i);
+      if (match && match[1] && match[1] !== 'localhost' && match[1] !== '127.0.0.1') {
+        urls.push(`http://${match[1]}:3000`);
+      }
+    }
+  } catch {
+    // Ignorar en builds release donde scriptURL es ruta local
+  }
+  const defaults = [
+    'http://192.168.1.107:3000',
+    'http://192.168.1.109:3000',
+    'http://localhost:3000',
+    'http://10.0.2.2:3000',
+  ];
+  for (const u of defaults) {
+    if (!urls.includes(u)) urls.push(u);
+  }
+  return urls;
+}
 
 export const AuthService = {
   async login(
@@ -188,6 +208,7 @@ export const AuthService = {
     email?: string;
     username?: string;
     fallbackCode?: string;
+    sentViaEmail?: boolean;
   }> {
     const usuarios = await StorageService.getUsuarios();
     const cleanEmail = email.trim().toLowerCase();
@@ -202,11 +223,12 @@ export const AuthService = {
     }
 
     const fallbackCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const serverUrls = getServerUrls();
 
-    for (const baseUrl of SERVER_URLS) {
+    for (const baseUrl of serverUrls) {
       try {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 4000);
+        const timeoutId = setTimeout(() => controller.abort(), 3000);
 
         const response = await fetch(`${baseUrl}/api/auth/send-reset-code`, {
           method: 'POST',
@@ -222,16 +244,19 @@ export const AuthService = {
 
         if (response.ok) {
           const data = await response.json();
+          const finalCode = data.code || fallbackCode;
+          await StorageService.saveTempResetCode(usuario.email, finalCode);
           return {
             success: true,
-            message: `Código de verificación enviado a ${usuario.email}`,
+            message: `Código de verificación enviado por correo para ${usuario.email}`,
             email: usuario.email,
             username: usuario.username,
-            fallbackCode: data.code,
+            fallbackCode: finalCode,
+            sentViaEmail: true,
           };
         }
       } catch {
-        // Siguiente intento o respaldo local
+        // Siguiente intento o respaldo local autónomo
       }
     }
 
@@ -239,10 +264,11 @@ export const AuthService = {
 
     return {
       success: true,
-      message: `Código generado para ${usuario.email}`,
+      message: `Código local generado para ${usuario.email}`,
       email: usuario.email,
       username: usuario.username,
       fallbackCode,
+      sentViaEmail: false,
     };
   },
 
@@ -254,10 +280,20 @@ export const AuthService = {
     const cleanEmail = email.trim().toLowerCase();
     const cleanCode = code.trim();
 
-    for (const baseUrl of SERVER_URLS) {
+    if (expectedFallback && expectedFallback === cleanCode) {
+      return { success: true, message: 'Código verificado con éxito.' };
+    }
+
+    const localSaved = await StorageService.getTempResetCode(cleanEmail);
+    if (localSaved && localSaved === cleanCode) {
+      return { success: true, message: 'Código verificado con éxito.' };
+    }
+
+    const serverUrls = getServerUrls();
+    for (const baseUrl of serverUrls) {
       try {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 3500);
+        const timeoutId = setTimeout(() => controller.abort(), 2500);
 
         const response = await fetch(`${baseUrl}/api/auth/verify-reset-code`, {
           method: 'POST',
@@ -276,15 +312,6 @@ export const AuthService = {
       } catch {
         // Siguiente intento
       }
-    }
-
-    if (expectedFallback && expectedFallback === cleanCode) {
-      return { success: true, message: 'Código verificado con éxito.' };
-    }
-
-    const localSaved = await StorageService.getTempResetCode(cleanEmail);
-    if (localSaved && localSaved === cleanCode) {
-      return { success: true, message: 'Código verificado con éxito.' };
     }
 
     return { success: false, message: 'El código de 6 dígitos no es correcto o ha expirado.' };

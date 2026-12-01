@@ -1,5 +1,7 @@
+import { Alert } from 'react-native';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
+import { File as ExpoFile, Paths } from 'expo-file-system';
 import * as FileSystem from 'expo-file-system/legacy';
 import { PedidoLocal, Repuesto } from '../types';
 import { UMBRAL_STOCK_CRITICO } from '../utils/catalog';
@@ -107,8 +109,93 @@ function numeroALetras(monto: number): string {
  * Retorna la ruta base autorizada en el sandbox de Expo para lectura y escritura
  */
 function getDirectorioAlmacenamiento(): string {
-  const base = FileSystem.documentDirectory || FileSystem.cacheDirectory || '';
+  const modernUri = Paths?.document?.uri || Paths?.cache?.uri || '';
+  const legacyUri = FileSystem.documentDirectory || FileSystem.cacheDirectory || '';
+  const base = modernUri || legacyUri || '';
   return base.endsWith('/') ? base : `${base}/`;
+}
+
+/**
+ * Escribe un archivo (base64 o utf8) usando la API moderna de Expo SDK 58 (File/Paths)
+ * con respaldo automático a expo-file-system/legacy para máxima compatibilidad en APK y Expo Go.
+ */
+async function guardarArchivoSeguro(
+  fileName: string,
+  content: string,
+  encoding: 'base64' | 'utf8'
+): Promise<{ uri: string; fileObj: ExpoFile | null }> {
+  try {
+    const dir = Paths.document || Paths.cache;
+    const fileObj = new ExpoFile(dir, fileName);
+    if (fileObj.exists) {
+      fileObj.delete();
+    }
+    fileObj.create({ overwrite: true });
+    fileObj.write(content, { encoding });
+    if (fileObj.exists && fileObj.size > 0) {
+      return { uri: fileObj.uri, fileObj };
+    }
+  } catch (modernErr) {
+    console.warn('Fallback a FileSystem legacy al escribir:', modernErr);
+  }
+
+  const targetPath = `${getDirectorioAlmacenamiento()}${fileName}`;
+  await FileSystem.writeAsStringAsync(targetPath, content, {
+    encoding: encoding === 'base64' ? FileSystem.EncodingType.Base64 : FileSystem.EncodingType.UTF8,
+  });
+  return { uri: targetPath, fileObj: null };
+}
+
+/**
+ * Comparte o abre el archivo en el sistema operativo Android/iOS con múltiples capas de respaldo
+ * (ExpoSharing -> ExpoFile.preview ACTION_VIEW -> Print.printAsync para PDF).
+ */
+async function abrirOCompartirArchivo(options: {
+  uri: string;
+  fileObj: ExpoFile | null;
+  mimeType: string;
+  uti: string;
+  dialogTitle: string;
+  fallbackHtmlForPdf?: string;
+}): Promise<void> {
+  const { uri, fileObj, mimeType, uti, dialogTitle, fallbackHtmlForPdf } = options;
+
+  try {
+    if (await Sharing.isAvailableAsync()) {
+      await Sharing.shareAsync(uri, {
+        mimeType,
+        UTI: uti,
+        dialogTitle,
+      });
+      return;
+    }
+  } catch (shareErr) {
+    console.warn('Sharing.shareAsync falló, intentando File.preview nativo:', shareErr);
+  }
+
+  // Respaldo 1: Abrir directamente con visor nativo de Android (FileSystemFileProvider + ACTION_VIEW)
+  try {
+    const previewFile = fileObj || new ExpoFile(uri);
+    await previewFile.preview({ mimeType, title: dialogTitle });
+    return;
+  } catch (previewErr) {
+    console.warn('File.preview falló:', previewErr);
+  }
+
+  // Respaldo 2 (solo PDF): Abrir motor de impresión / Guardar como PDF nativo de Android
+  if (fallbackHtmlForPdf) {
+    try {
+      await Print.printAsync({ html: fallbackHtmlForPdf });
+      return;
+    } catch (printErr) {
+      console.warn('Print.printAsync falló:', printErr);
+    }
+  }
+
+  Alert.alert(
+    'No se pudo abrir el documento',
+    'Verifica que tengas instalado un visor de PDF o Excel (Google Drive, Microsoft Excel o WPS Office) en tu dispositivo.'
+  );
 }
 
 export const ExportService = {
@@ -503,29 +590,32 @@ export const ExportService = {
 
     const cleanId = (pedido.id || 'PED').replace(/[^a-zA-Z0-9_-]/g, '_');
     const fileName = `Comprobante_${cleanId}_HuriosRally.pdf`;
-    const targetPath = `${getDirectorioAlmacenamiento()}${fileName}`;
 
-    let shareUri = targetPath;
+    let shareUri = uri;
+    let fileObj: ExpoFile | null = null;
     try {
       if (base64) {
-        await FileSystem.writeAsStringAsync(targetPath, base64, {
-          encoding: FileSystem.EncodingType.Base64,
-        });
+        const saved = await guardarArchivoSeguro(fileName, base64, 'base64');
+        shareUri = saved.uri;
+        fileObj = saved.fileObj;
       } else {
+        const targetPath = `${getDirectorioAlmacenamiento()}${fileName}`;
         await FileSystem.copyAsync({ from: uri, to: targetPath });
+        shareUri = targetPath;
       }
     } catch (e) {
       console.warn('Error al guardar comprobante PDF en sandbox:', e);
       shareUri = uri;
     }
 
-    if (await Sharing.isAvailableAsync()) {
-      await Sharing.shareAsync(shareUri, {
-        UTI: 'com.adobe.pdf',
-        mimeType: 'application/pdf',
-        dialogTitle: `${pedido.comprobanteTipo || 'Boleta'} - ${pedido.id || cleanId}`,
-      });
-    }
+    await abrirOCompartirArchivo({
+      uri: shareUri,
+      fileObj,
+      mimeType: 'application/pdf',
+      uti: 'com.adobe.pdf',
+      dialogTitle: `${pedido.comprobanteTipo || 'Boleta'} - ${pedido.id || cleanId}`,
+      fallbackHtmlForPdf: html,
+    });
 
     return shareUri;
   },
@@ -684,25 +774,17 @@ export const ExportService = {
     `;
 
     const fileName = `Catalogo_HuriosRally_${Date.now()}.xls`;
-    const targetPath = `${getDirectorioAlmacenamiento()}${fileName}`;
+    const saved = await guardarArchivoSeguro(fileName, excelHtml, 'utf8');
 
-    try {
-      await FileSystem.writeAsStringAsync(targetPath, excelHtml, {
-        encoding: FileSystem.EncodingType.UTF8,
-      });
-    } catch (e) {
-      console.warn('Error al guardar Excel catálogo:', e);
-    }
+    await abrirOCompartirArchivo({
+      uri: saved.uri,
+      fileObj: saved.fileObj,
+      mimeType: 'application/vnd.ms-excel',
+      uti: 'com.microsoft.excel.xls',
+      dialogTitle: 'Exportar Catálogo de Repuestos a Excel',
+    });
 
-    if (await Sharing.isAvailableAsync()) {
-      await Sharing.shareAsync(targetPath, {
-        mimeType: 'application/vnd.ms-excel',
-        dialogTitle: 'Exportar Catálogo de Repuestos a Excel',
-        UTI: 'com.microsoft.excel.xls',
-      });
-    }
-
-    return targetPath;
+    return saved.uri;
   },
 
   /**
@@ -882,25 +964,17 @@ export const ExportService = {
     `;
 
     const fileName = `Historial_Pedidos_HuriosRally_${Date.now()}.xls`;
-    const targetPath = `${getDirectorioAlmacenamiento()}${fileName}`;
+    const saved = await guardarArchivoSeguro(fileName, excelHtml, 'utf8');
 
-    try {
-      await FileSystem.writeAsStringAsync(targetPath, excelHtml, {
-        encoding: FileSystem.EncodingType.UTF8,
-      });
-    } catch (e) {
-      console.warn('Error al guardar Excel pedidos:', e);
-    }
+    await abrirOCompartirArchivo({
+      uri: saved.uri,
+      fileObj: saved.fileObj,
+      mimeType: 'application/vnd.ms-excel',
+      uti: 'com.microsoft.excel.xls',
+      dialogTitle: 'Exportar Registro de Pedidos a Excel',
+    });
 
-    if (await Sharing.isAvailableAsync()) {
-      await Sharing.shareAsync(targetPath, {
-        mimeType: 'application/vnd.ms-excel',
-        dialogTitle: 'Exportar Registro de Pedidos a Excel',
-        UTI: 'com.microsoft.excel.xls',
-      });
-    }
-
-    return targetPath;
+    return saved.uri;
   },
 
   /**
@@ -1076,29 +1150,32 @@ export const ExportService = {
     }
     const { uri, base64 } = printResult;
     const fileName = `Reporte_Gerencial_${Date.now()}.pdf`;
-    const targetPath = `${getDirectorioAlmacenamiento()}${fileName}`;
 
-    let sharePath = targetPath;
+    let sharePath = uri;
+    let fileObj: ExpoFile | null = null;
     try {
       if (base64) {
-        await FileSystem.writeAsStringAsync(targetPath, base64, {
-          encoding: FileSystem.EncodingType.Base64,
-        });
+        const saved = await guardarArchivoSeguro(fileName, base64, 'base64');
+        sharePath = saved.uri;
+        fileObj = saved.fileObj;
       } else {
+        const targetPath = `${getDirectorioAlmacenamiento()}${fileName}`;
         await FileSystem.copyAsync({ from: uri, to: targetPath });
+        sharePath = targetPath;
       }
     } catch (e) {
       console.warn('Error al guardar reporte gerencial PDF:', e);
       sharePath = uri;
     }
 
-    if (await Sharing.isAvailableAsync()) {
-      await Sharing.shareAsync(sharePath, {
-        UTI: 'com.adobe.pdf',
-        mimeType: 'application/pdf',
-        dialogTitle: 'Reporte Ejecutivo de Ventas - Hurios Rally',
-      });
-    }
+    await abrirOCompartirArchivo({
+      uri: sharePath,
+      fileObj,
+      mimeType: 'application/pdf',
+      uti: 'com.adobe.pdf',
+      dialogTitle: 'Reporte Ejecutivo de Ventas - Hurios Rally',
+      fallbackHtmlForPdf: html,
+    });
 
     return sharePath;
   },

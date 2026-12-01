@@ -55,6 +55,7 @@ export const LoginScreen: React.FC<Props> = ({ onLoginSuccess }) => {
   const [forgotTargetUsername, setForgotTargetUsername] = useState('');
   const [verificationCodeInput, setVerificationCodeInput] = useState('');
   const [expectedFallbackCode, setExpectedFallbackCode] = useState('');
+  const [codeSentViaEmail, setCodeSentViaEmail] = useState(false);
   const [newResetPassword, setNewResetPassword] = useState('');
   const [confirmResetPassword, setConfirmResetPassword] = useState('');
   const [showNewResetPass, setShowNewResetPass] = useState(false);
@@ -264,12 +265,21 @@ export const LoginScreen: React.FC<Props> = ({ onLoginSuccess }) => {
       setForgotTargetEmail(res.email);
       setForgotTargetUsername(res.username || '');
       setExpectedFallbackCode(res.fallbackCode || '');
+      setCodeSentViaEmail(!!res.sentViaEmail);
       setForgotStep(2);
-      mostrarMensaje(
-        'Código Enviado',
-        `Se ha enviado un código de seguridad de 6 dígitos a:\n${res.email}\n\nRevisa tu bandeja de entrada o spam.`,
-        'success'
-      );
+      if (res.sentViaEmail) {
+        mostrarMensaje(
+          'Código Enviado por Correo',
+          `Se ha enviado un código de seguridad de 6 dígitos a:\n${res.email}\n\nRevisa tu bandeja de entrada o spam (edumoralescarlos@gmail.com).`,
+          'success'
+        );
+      } else {
+        mostrarMensaje(
+          'Código Generado (Modo Autónomo)',
+          `Servidor SMTP local no detectado. Se activó el modo de verificación local para ${res.email}.\n\nTu código de 6 dígitos es: ${res.fallbackCode}`,
+          'info'
+        );
+      }
     } else {
       mostrarMensaje('Correo no registrado', res.message, 'error');
     }
@@ -857,13 +867,39 @@ export const LoginScreen: React.FC<Props> = ({ onLoginSuccess }) => {
                   <View style={styles.emailNoticeBox}>
                     <Ionicons name="mail-open" size={24} color="#0066FF" />
                     <View style={{ flex: 1, marginLeft: 10 }}>
-                      <Text style={styles.emailNoticeTitle}>Código enviado a:</Text>
+                      <Text style={styles.emailNoticeTitle}>
+                        {codeSentViaEmail ? 'Código enviado por correo a:' : 'Código generado en modo local para:'}
+                      </Text>
                       <Text style={styles.emailNoticeTarget}>{forgotTargetEmail}</Text>
                     </View>
                   </View>
 
+                  {!codeSentViaEmail && expectedFallbackCode ? (
+                    <View
+                      style={{
+                        backgroundColor: '#EFF6FF',
+                        borderWidth: 1.5,
+                        borderColor: '#0066FF',
+                        borderStyle: 'dashed',
+                        borderRadius: 12,
+                        padding: 12,
+                        marginBottom: 14,
+                        alignItems: 'center',
+                      }}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: '#1D4ED8', marginBottom: 4 }}>
+                        CÓDIGO DE VERIFICACIÓN (MODO AUTÓNOMO APK)
+                      </Text>
+                      <Text style={{ fontSize: 26, fontWeight: '900', color: '#0A3981', letterSpacing: 6 }}>
+                        {expectedFallbackCode}
+                      </Text>
+                    </View>
+                  ) : null}
+
                   <Text style={styles.modalHelperText}>
-                    Ingresa los 6 dígitos del código recibido en tu correo electrónico. Es válido por 10 minutos.
+                    {codeSentViaEmail
+                      ? 'Ingresa los 6 dígitos del código recibido en tu correo electrónico. Es válido por 10 minutos.'
+                      : 'Ingresa el código de 6 dígitos mostrado arriba para continuar con el cambio de contraseña.'}
                   </Text>
 
                   <Text style={styles.fieldLabel}>Código de 6 Dígitos *</Text>
