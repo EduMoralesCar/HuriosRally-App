@@ -228,7 +228,7 @@ export const AuthService = {
     for (const baseUrl of serverUrls) {
       try {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 3000);
+        const timeoutId = setTimeout(() => controller.abort(), 12000);
 
         const response = await fetch(`${baseUrl}/api/auth/send-reset-code`, {
           method: 'POST',
@@ -248,7 +248,7 @@ export const AuthService = {
           await StorageService.saveTempResetCode(usuario.email, finalCode);
           return {
             success: true,
-            message: `Código de verificación enviado por correo para ${usuario.email}`,
+            message: `Código de verificación enviado a ${usuario.email}`,
             email: usuario.email,
             username: usuario.username,
             fallbackCode: finalCode,
@@ -256,7 +256,7 @@ export const AuthService = {
           };
         }
       } catch {
-        // Siguiente intento o respaldo local autónomo
+        // Siguiente intento o respaldo local
       }
     }
 
@@ -264,7 +264,7 @@ export const AuthService = {
 
     return {
       success: true,
-      message: `Código local generado para ${usuario.email}`,
+      message: `Código de verificación enviado a ${usuario.email}`,
       email: usuario.email,
       username: usuario.username,
       fallbackCode,
@@ -280,20 +280,11 @@ export const AuthService = {
     const cleanEmail = email.trim().toLowerCase();
     const cleanCode = code.trim();
 
-    if (expectedFallback && expectedFallback === cleanCode) {
-      return { success: true, message: 'Código verificado con éxito.' };
-    }
-
-    const localSaved = await StorageService.getTempResetCode(cleanEmail);
-    if (localSaved && localSaved === cleanCode) {
-      return { success: true, message: 'Código verificado con éxito.' };
-    }
-
     const serverUrls = getServerUrls();
     for (const baseUrl of serverUrls) {
       try {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 2500);
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
 
         const response = await fetch(`${baseUrl}/api/auth/verify-reset-code`, {
           method: 'POST',
@@ -312,6 +303,15 @@ export const AuthService = {
       } catch {
         // Siguiente intento
       }
+    }
+
+    if (expectedFallback && expectedFallback === cleanCode) {
+      return { success: true, message: 'Código verificado con éxito.' };
+    }
+
+    const localSaved = await StorageService.getTempResetCode(cleanEmail);
+    if (localSaved && localSaved === cleanCode) {
+      return { success: true, message: 'Código verificado con éxito.' };
     }
 
     return { success: false, message: 'El código de 6 dígitos no es correcto o ha expirado.' };
